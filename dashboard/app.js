@@ -20,7 +20,7 @@
   var DATA = window.RADAR;
   if (!DATA) return;
   var M = DATA.model;
-  var state = { tab: 'ranked', q: '', category: 'all', chain: 'all', sort: 'implied', dir: -1, selected: null };
+  var state = { tab: 'ranked', q: '', category: 'all', chain: 'all', sort: 'implied', dir: 1, selected: null };
 
   function fmtUsd(n) {
     if (n === null || n === undefined || !isFinite(n)) return 'n/a';
@@ -196,7 +196,7 @@
       ch.addEventListener('change', function () { state.chain = ch.value; writeHash(); renderTable(); });
       box.appendChild(ch);
       var sort = el('select', { 'aria-label': 'Sort by' }, [['implied', 'Sort: implied value'], ['tvl', 'Sort: TVL'], ['growth', 'Sort: 7d change'], ['age', 'Sort: age'], ['odds', 'Sort: launch odds'], ['name', 'Sort: name']].map(function (o) { return el('option', { value: o[0], text: o[1], selected: o[0] === state.sort ? 'selected' : null }); }));
-      sort.addEventListener('change', function () { state.sort = sort.value; state.dir = -1; writeHash(); renderTable(); });
+      sort.addEventListener('change', function () { state.sort = sort.value; state.dir = 1; writeHash(); renderTable(); });
       box.appendChild(sort);
     }
     box.appendChild(el('span', { class: 'spacer' }));
@@ -222,7 +222,7 @@
     return row.implied_value_usd;
   }
   function sortHeader(key, label) {
-    return el('th', {}, el('button', { type: 'button', class: 'thbtn', onclick: function () { if (state.sort === key) state.dir = -state.dir; else { state.sort = key; state.dir = -1; } writeHash(); renderTable(); } },
+    return el('th', {}, el('button', { type: 'button', class: 'thbtn', onclick: function () { if (state.sort === key) state.dir = -state.dir; else { state.sort = key; state.dir = 1; } writeHash(); renderTable(); } },
       label, state.sort === key ? el('span', { 'aria-hidden': 'true', text: state.dir < 0 ? ' ↓' : ' ↑' }) : null));
   }
   function pctCell(n) {
