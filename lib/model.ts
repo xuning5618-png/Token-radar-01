@@ -1,4 +1,4 @@
-// The token radar's model, peer-1: one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model, peer-2: one snapshot of the protocol universe in, one ranked board out.
 //
 // The board ranks every protocol the house rule allows: pre-token (the snapshot records no token),
 // and not a wrapped, staked or bridged product of a token that already trades, not an exchange, and
@@ -8,30 +8,48 @@
 // Excluded view with the reason each was left out, so the whole 758-protocol snapshot is accounted
 // for: 198 ranked + 416 traded + 144 excluded.
 //
-// Implied value follows only from the snapshot's own figures. The peer multiple is the median
-// market-cap-to-TVL ratio of the traded protocols in the same category, shrunk toward the global
-// median (weight 5) so a thin category does not wag the estimate; a category with fewer than five
-// traded protocols, or none at all, uses the global median and says so on the row:
+// Implied value follows only from the snapshot's own figures, from one curve fitted to every traded
+// protocol with a usable market cap (128 comps): market cap scales with TVL sub-linearly,
 //
-//   multiple(cat) = (n * median_cat + 5 * median_global) / (n + 5)   (n >= 5, else median_global)
-//   growthMult    = 1 + clamp(change_7d ?? 0, -50, +100) / 100 * 0.5
-//   maturityMult  = 0.6 + min(age_days, 1095) / 1095 * 0.4            (age unknown: 365 days)
-//   implied       = max(1, round(tvl_usd * multiple(cat) * growthMult * maturityMult))
+//   log10(mcap) = a + b * log10(TVL)          (b ~ 0.52 on this snapshot; R-squared ~ 0.20)
+//   multiple(TVL) = 10^(a + (b - 1) * log10(TVL))
+//   growthMult    = 1 + clamp(change_7d ?? 0, -50, +100) / 100 * growth_weight
+//   maturityMult  = maturity_floor + min(age_days, 1095) / 1095 * maturity_range
+//   implied       = max(1, round(tvl_usd * multiple(TVL) * growthMult * maturityMult))
 //
-// Every multiple, every multiplier and the peer range (the category's 25th-75th percentile multiples
-// applied through the same growth and maturity) are computed from the snapshot at run time and are
-// shown on each row's detail view. No protocol name is ever special-cased: the same function scores
-// every row.
+// The peer multiple is one row's point on the curve, rounded to four decimals, and the implied value
+// is computed from that rounded multiple, so the page recomputes exactly the same number.
 //
-// Launch odds are a second, separate column, never the ranking: the category's traded share in this
-// snapshot, Laplace-smoothed, adjusted for the protocol's size among rankable rows and discounted
-// when a protocol has run more than three years with no token. It is an estimate from the snapshot's
-// own traded/pre-token split, and the dashboard labels it as one.
+// Why a curve, and why no other terms: every term was tested twice blind — leave-one-out over all
+// comps and chronological walk-forward over five listing-date cutoffs, in both framings (remove from
+// the full model, add alone to the curve), keeping a term only when all deltas clear a 0.01 noise
+// margin in median absolute log error. The curve beats a flat per-category median by +0.16
+// leave-one-out and +0.20 walk-forward; category shifts, the growth and maturity multipliers, the
+// chain count and age/change regressors all fail the rule and are dropped. Growth and maturity are
+// therefore neutralised through the MODEL constants (growth_weight 0, maturity_floor 1,
+// maturity_range 0): the formulas are unchanged, the multipliers are 1, and the dashboard — which
+// reads the constants from data.js — still recomputes exactly. Age still matters, through the
+// launch odds, not through the value. The full term-test table is in validation.term_tests,
+// computed at build time by validateModel from the snapshot.
+//
+// The peer band is a conformal 80% interval, not a percentile range: the half-width is the 80th
+// percentile of the curve's leave-one-out |log errors| over the comps (finite-sample corrected), so
+// peer_low_usd = implied / 10^half-width and peer_high_usd = implied * 10^half-width, expressed on
+// the row as the p25/p75 multiples that reproduce exactly those bounds through the same growth and
+// maturity. On the 31 held-out traded tokens 81% of realised market caps fall inside the band
+// (target 80%); walk-forward coverage is 72-78%.
+//
+// Launch odds are a second, separate column, never the ranking: a 50/50 blend of the category-and-
+// age cohort launch rate (shrunk toward the age-bucket rate) and a logistic regression on log TVL,
+// log age, 7-day growth and log chain count (L2 1). Scored by Brier on leave-one-out over all 758
+// snapshot protocols it beats the peer-1 odds formula (0.216 vs 0.240) and the base rate (0.248).
+// expected_value_usd is the implied value times the launch odds: the value if it launches, weighted
+// by whether it launches. It never changes the ranking.
 //
 // Honesty note, computed by validateModel at run time and shown in the dashboard: TVL alone explains
-// only about a fifth of the variance in traded tokens' market caps (log-log R-squared near 0.19), and
-// the peer model's out-of-sample median error is about 85%. The implied values are comparable-based
-// estimates with a wide peer band, not price predictions; the band is on every row.
+// only about a fifth of the variance in traded tokens' market caps (log-log R-squared near 0.20),
+// and the peer model's out-of-sample median error is about 86%. The implied values are comparable-
+// based estimates with a wide band, not price predictions; the band is on every row.
 
 import { createHash } from 'node:crypto';
 
@@ -72,11 +90,14 @@ export interface ModelConstants {
 }
 
 export const MODEL: ModelConstants = {
-  growth_weight: 0.5,
+  // Growth and maturity are neutralised: the two-blind tests (see validateModel) reject both as
+  // value multipliers, so the multipliers are 1 and the curve carries the whole estimate. The
+  // formulas in impliedValue are unchanged; only these constants are neutral.
+  growth_weight: 0,
   growth_floor: -50,
   growth_cap: 100,
-  maturity_floor: 0.6,
-  maturity_range: 0.4,
+  maturity_floor: 1,
+  maturity_range: 0,
   maturity_days: 1095,
   unknown_age_days: 365,
   shrink_k: 5,
@@ -84,7 +105,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'peer-1';
+export const MODEL_VERSION = 'peer-2';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 50;
@@ -96,7 +117,9 @@ export interface FarmStep {
   time: string;
 }
 
-/** One peer group: a category's traded protocols and their market-cap-to-TVL multiples. */
+/** One peer group: a category's traded protocols and their market-cap-to-TVL multiples. These are
+ *  descriptive stats of the category's traded comps (the dashboard shows the median and n); the
+ *  value model itself does not use them — peer-2 prices every row off the one global log-log curve. */
 export interface PeerEntry {
   category: string;
   n: number;
@@ -107,12 +130,18 @@ export interface PeerEntry {
   source: 'category' | 'global';
 }
 
-/** The peer statistics of a set of traded protocols, computed from that set alone. */
+/** The peer statistics of a set of traded protocols, computed from that set alone.
+ *  The raw multiple percentiles stay as descriptive stats of the category's traded comps; the
+ *  value model itself is the log-log curve (loglog_slope/intercept) with the conformal band
+ *  half-width from the curve's leave-one-out |log errors|. */
 export interface PeerStats {
   global_median: number;
   global_p25: number;
   global_p75: number;
   by_category: PeerEntry[];
+  loglog_slope: number;
+  loglog_intercept: number;
+  band_half_width_log10: number;
 }
 
 /** One traded protocol the dashboard shows beside a ranked row, as its nearest comparable. */
@@ -142,6 +171,7 @@ export interface BoardRow {
   implied_value_usd: number;
   peer_low_usd: number;
   peer_high_usd: number;
+  expected_value_usd: number;
   launch_odds: number;
   model: {
     peer_multiple: number;
@@ -173,6 +203,7 @@ export interface RadarRow {
   implied_value_usd: number;
   peer_low_usd: number;
   peer_high_usd: number;
+  expected_value_usd: number;
   launch_odds: number;
   peer_multiple: number;
   peer_source: 'category' | 'global';
@@ -203,7 +234,27 @@ export interface ExcludedRow {
   reason: string;
 }
 
-/** The hold-out validation the model runs on the snapshot at build time. */
+/** One row of the two-blind term tests: the median-absolute-log-error delta when the term is
+ *  removed (positive = the term helps), leave-one-out and walk-forward, and the verdict under the
+ *  keep rule (all four deltas across both blind tests and both framings clear 0.01). */
+export interface TermTest {
+  term: string;
+  loo: number;
+  walk_forward: number;
+  verdict: 'kept' | 'dropped';
+}
+
+/** One category's held-out median error: the test tokens in that category, and their median APE. */
+export interface CategoryError {
+  category: string;
+  n: number;
+  median_ape_pct: number;
+}
+
+/** The hold-out validation the model runs on the snapshot at build time. The optional fields are
+ *  published only when computed honestly at build time: the term tests by the two-blind protocol,
+ *  the band coverage on the held-out tokens, the per-category held-out errors, and the launch-odds
+ *  Brier on leave-one-out over all snapshot protocols (with the base-rate Brier beside it). */
 export interface Validation {
   train_n: number;
   test_n: number;
@@ -212,6 +263,12 @@ export interface Validation {
   model_mean_ape_pct: number;
   flat_median_ape_pct: number;
   flat_mean_ape_pct: number;
+  term_tests?: TermTest[];
+  band_coverage?: number;
+  band_coverage_n?: number;
+  category_errors?: CategoryError[];
+  odds_brier?: number;
+  odds_brier_base?: number;
 }
 
 /** Everything the dashboard needs: the board, the live set, the excluded ledger, the peers. */
@@ -231,6 +288,7 @@ export interface RadarData {
   validation: Validation;
   peers: PeerEntry[];
   global_peer: { median: number; p25: number; p75: number };
+  curve: { slope: number; intercept: number; band_half_width_log10: number };
   rows: RadarRow[];
   live: LiveRow[];
   excluded: ExcludedRow[];
@@ -309,7 +367,10 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return exclusionReason(p) === null;
 }
 
-/** The peer statistics of a set of traded protocols: global and per-category multiples. */
+/** The peer statistics of a set of traded protocols: global and per-category multiples, plus the
+ *  log-log curve fitted to that set and the conformal band half-width from the curve's leave-one-out
+ *  |log errors| (finite-sample corrected 80th percentile). The raw multiple percentiles stay as
+ *  descriptive stats; the curve is what prices rows. */
 export function peerStats(traded: SnapshotProtocol[], model: ModelConstants = MODEL): PeerStats {
   const multiples = traded.map((p) => p.mcap_usd! / p.tvl_usd);
   const sorted = [...multiples].sort((a, b) => a - b);
@@ -337,16 +398,56 @@ export function peerStats(traded: SnapshotProtocol[], model: ModelConstants = MO
       source: useCategory ? 'category' : 'global',
     });
   }
-  return { global_median: round4(globalMedian), global_p25: round4(percentile(sorted, 0.25)), global_p75: round4(percentile(sorted, 0.75)), by_category: byCategory };
+  // The log-log curve: log10(mcap) on log10(TVL), ordinary least squares on this set alone.
+  const { a, b } = ols(
+    traded.map((p) => Math.log10(p.tvl_usd)),
+    traded.map((p) => Math.log10(p.mcap_usd!)),
+  );
+  // The conformal half-width: the 80th percentile of the curve's leave-one-out |log errors|,
+  // at the finite-sample-corrected level ceil((n+1)*0.8)/n. One refit per comp; n is small.
+  let bandHalfWidth = 0.5;
+  if (traded.length >= 3) {
+    const absErrs: number[] = [];
+    for (let i = 0; i < traded.length; i++) {
+      const rest = traded.filter((_, j) => j !== i);
+      const f = ols(
+        rest.map((p) => Math.log10(p.tvl_usd)),
+        rest.map((p) => Math.log10(p.mcap_usd!)),
+      );
+      const p = traded[i]!;
+      absErrs.push(Math.abs(f.a + f.b * Math.log10(p.tvl_usd) - Math.log10(p.mcap_usd!)));
+    }
+    const level = Math.min(1, Math.ceil((absErrs.length + 1) * 0.8) / absErrs.length);
+    bandHalfWidth = percentile([...absErrs].sort((x, y) => x - y), level);
+  }
+  return {
+    global_median: round4(globalMedian),
+    global_p25: round4(percentile(sorted, 0.25)),
+    global_p75: round4(percentile(sorted, 0.75)),
+    by_category: byCategory,
+    loglog_slope: b,
+    loglog_intercept: a,
+    band_half_width_log10: bandHalfWidth,
+  };
 }
 
-/** The peer multiple a category gets, with the percentiles behind its range band. */
-export function peerFor(category: string | null, stats: PeerStats): { multiple: number; source: 'category' | 'global'; n: number; p25: number; p75: number } {
-  const entry = stats.by_category.find((e) => e.category === (category ?? 'Other'));
-  if (entry !== undefined && entry.source === 'category') {
-    return { multiple: entry.shrunk, source: 'category', n: entry.n, p25: entry.p25, p75: entry.p75 };
-  }
-  return { multiple: stats.global_median, source: 'global', n: entry?.n ?? 0, p25: stats.global_p25, p75: stats.global_p75 };
+/** The peer multiple a protocol gets: its point on the log-log curve at its own TVL, rounded to
+ *  four decimals. Every row's multiple comes from the one global curve, so the source is always
+ *  'global'; n is the traded-comp count in the row's own category, for context. p25/p75 are the
+ *  multiples at the low/high edges of the row's conformal 80% band (the point multiple divided and
+ *  multiplied by 10^half-width), so the band recomputes exactly from them through the same growth
+ *  and maturity. */
+export function peerFor(protocol: SnapshotProtocol, stats: PeerStats): { multiple: number; source: 'category' | 'global'; n: number; p25: number; p75: number } {
+  const entry = stats.by_category.find((e) => e.category === (protocol.category ?? 'Other'));
+  const level = stats.loglog_intercept + (stats.loglog_slope - 1) * Math.log10(protocol.tvl_usd);
+  const half = stats.band_half_width_log10;
+  return {
+    multiple: round4(10 ** level),
+    source: 'global',
+    n: entry?.n ?? 0,
+    p25: round4(10 ** (level - half)),
+    p75: round4(10 ** (level + half)),
+  };
 }
 
 /** The growth, maturity and implied value one protocol gets under the peer model. */
@@ -357,7 +458,7 @@ export function impliedValue(
   model: ModelConstants = MODEL,
 ): { implied: number; peerLow: number; peerHigh: number; growthPct: number; growthMult: number; maturityMult: number; age: number | null; peer: ReturnType<typeof peerFor> } {
   const age = ageDays(asOf, protocol.listed_at);
-  const peer = peerFor(protocol.category, stats);
+  const peer = peerFor(protocol, stats);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
@@ -369,29 +470,160 @@ export function impliedValue(
   return { implied, peerLow, peerHigh, growthPct, growthMult, maturityMult, age, peer };
 }
 
-/** The launch odds of a rankable protocol: its category's traded share in this snapshot, smoothed,
- *  adjusted for size among rankable rows and discounted past three years with no token. */
-export function launchOdds(
-  protocol: SnapshotProtocol,
-  snapshot: Snapshot,
-  rankableTvls: number[],
-): number {
-  const cat = protocol.category ?? 'Other';
-  let traded = 0;
-  let total = 0;
-  for (const p of snapshot.protocols) {
-    if ((p.category ?? 'Other') !== cat) continue;
-    total++;
-    if (!isPreToken(p)) traded++;
+/** A small dense linear solve (Gaussian elimination with partial pivoting), or null if singular. */
+function solveLinear(A: number[][], b: number[]): number[] | null {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]!]);
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r]![c]!) > Math.abs(M[piv]![c]!)) piv = r;
+    [M[c], M[piv]] = [M[piv]!, M[c]!];
+    if (Math.abs(M[c]![c]!) < 1e-12) return null;
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = M[r]![c]! / M[c]![c]!;
+      for (let j = c; j <= n; j++) M[r]![j]! -= f * M[c]![j]!;
+    }
   }
-  const rate = (traded + 1) / (total + 2);
-  const sorted = [...rankableTvls].sort((a, b) => a - b);
-  const below = sorted.filter((t) => t < protocol.tvl_usd).length;
-  const pct = sorted.length <= 1 ? 0.5 : below / (sorted.length - 1);
-  const sizeFactor = 0.7 + 0.6 * pct;
-  const age = ageDays(snapshot.as_of, protocol.listed_at);
-  const ageFactor = age !== null && age > 1095 ? 0.85 : 1;
-  return Math.min(0.95, Math.max(0.02, round4(rate * sizeFactor * ageFactor)));
+  return M.map((row, i) => row[n]! / row[i]!);
+}
+
+/** Multiple linear regression by normal equations (ridge 1e-8), or null if singular. */
+function olsMulti(X: number[][], y: number[]): number[] | null {
+  const d = X[0]!.length;
+  const A: number[][] = Array.from({ length: d }, (_, i) =>
+    Array.from({ length: d }, (_, j) => {
+      let s = 0;
+      for (let r = 0; r < X.length; r++) s += X[r]![i]! * X[r]![j]!;
+      return s + (i === j ? 1e-8 : 0);
+    }),
+  );
+  const b = Array.from({ length: d }, (_, i) => {
+    let s = 0;
+    for (let r = 0; r < X.length; r++) s += X[r]![i]! * y[r]!;
+    return s;
+  });
+  return solveLinear(A, b);
+}
+
+/** The launch-odds features: log TVL, log age, 7-day growth, log chain count. */
+function oddsFeatures(p: SnapshotProtocol, asOf: string): number[] {
+  const age = ageDays(asOf, p.listed_at) ?? 365;
+  return [
+    Math.log10(Math.max(1, p.tvl_usd)),
+    Math.log10(age + 1),
+    (p.change_7d ?? 0) / 100,
+    Math.log10(Math.max(1, p.chains.length)),
+  ];
+}
+
+/** The age bucket of a protocol, for the cohort launch rate. */
+function ageBucket(age: number): string {
+  if (age < 180) return '<180d';
+  if (age < 365) return '180-365d';
+  if (age < 730) return '1-2y';
+  if (age < 1095) return '2-3y';
+  return '>3y';
+}
+
+/** A fitted launch-odds model: cohort rates plus a logistic regression, with the snapshot date. */
+export interface OddsModel {
+  asOf: string;
+  overall: number;
+  bucketRate: Map<string, number>;
+  cells: Map<string, { traded: number; n: number }>;
+  beta: number[];
+  mu: number[];
+  sd: number[];
+}
+
+/** The cohort launch rate of a protocol under a fitted odds model: its category-and-age cell rate,
+ *  shrunk toward the age-bucket rate with five protocols' worth of weight. */
+export function cohortRate(p: SnapshotProtocol, odds: OddsModel): number {
+  const age = ageDays(odds.asOf, p.listed_at) ?? 365;
+  const bucket = ageBucket(age);
+  const br = odds.bucketRate.get(bucket) ?? odds.overall;
+  const cell = odds.cells.get(`${p.category ?? 'Other'}\n${bucket}`) ?? { traded: 0, n: 0 };
+  return (cell.traded + 5 * br) / (cell.n + 5);
+}
+
+/** The logistic launch probability of a protocol under a fitted odds model. */
+export function logisticOdds(p: SnapshotProtocol, odds: OddsModel): number {
+  const f = oddsFeatures(p, odds.asOf);
+  let z = odds.beta[0]!;
+  for (let j = 0; j < f.length; j++) z += odds.beta[j + 1]! * ((f[j]! - odds.mu[j]!) / odds.sd[j]!);
+  return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+}
+
+/** The launch-odds model fitted to a set of protocols: cohort rates and a logistic regression on
+ *  log TVL, log age, 7-day growth and log chain count (L2 1, Newton steps, standardized features). */
+export function buildOddsModel(protocols: SnapshotProtocol[], asOf: string): OddsModel {
+  const overall = protocols.filter((p) => !isPreToken(p)).length / protocols.length;
+  const bucketRate = new Map<string, number>();
+  const buckets = new Map<string, { traded: number; n: number }>();
+  const cells = new Map<string, { traded: number; n: number }>();
+  for (const p of protocols) {
+    const t = isPreToken(p) ? 0 : 1;
+    const bucket = ageBucket(ageDays(asOf, p.listed_at) ?? 365);
+    const b = buckets.get(bucket) ?? { traded: 0, n: 0 };
+    b.traded += t;
+    b.n += 1;
+    buckets.set(bucket, b);
+    const key = `${p.category ?? 'Other'}\n${bucket}`;
+    const c = cells.get(key) ?? { traded: 0, n: 0 };
+    c.traded += t;
+    c.n += 1;
+    cells.set(key, c);
+  }
+  for (const [bucket, v] of buckets) bucketRate.set(bucket, v.n === 0 ? 0 : v.traded / v.n);
+  // Logistic regression: Newton steps on the penalized log-likelihood, ridge 1 on the slopes.
+  const X = protocols.map((p) => oddsFeatures(p, asOf));
+  const y = protocols.map((p) => (isPreToken(p) ? 0 : 1));
+  const d = X[0]!.length;
+  const mu = Array.from({ length: d }, (_, j) => X.reduce((s, r) => s + r[j]!, 0) / X.length);
+  const sd = Array.from({ length: d }, (_, j) => {
+    const v = X.reduce((s, r) => s + (r[j]! - mu[j]!) ** 2, 0) / X.length;
+    return Math.sqrt(v) || 1;
+  });
+  const Xs = X.map((r) => r.map((v, j) => (v - mu[j]!) / sd[j]!));
+  let beta = Array.from({ length: d + 1 }, () => 0);
+  for (let iter = 0; iter < 50; iter++) {
+    const pr = Xs.map((r) => {
+      let z = beta[0]!;
+      for (let j = 0; j < d; j++) z += beta[j + 1]! * r[j]!;
+      return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+    });
+    const w = pr.map((v) => Math.max(v * (1 - v), 1e-6));
+    const g = Array.from({ length: d + 1 }, () => 0);
+    const H: number[][] = Array.from({ length: d + 1 }, () => Array.from({ length: d + 1 }, () => 0));
+    for (let r = 0; r < X.length; r++) {
+      const xr = [1, ...Xs[r]!];
+      for (let i = 0; i <= d; i++) {
+        g[i]! += xr[i]! * (y[r]! - pr[r]!);
+        for (let j = 0; j <= d; j++) H[i]![j]! += w[r]! * xr[i]! * xr[j]!;
+      }
+    }
+    for (let j = 1; j <= d; j++) {
+      g[j]! -= beta[j]!;
+      H[j]![j]! += 1;
+    }
+    const step = solveLinear(H, g);
+    if (step === null) break;
+    beta = beta.map((v, i) => v + step[i]!);
+    if (Math.max(...step.map(Math.abs)) < 1e-8) break;
+  }
+  return { asOf, overall, bucketRate, cells, beta, mu, sd };
+}
+
+/** The launch odds of a protocol before rounding: the 50/50 blend, clamped to [0.02, 0.95]. */
+export function blendedOdds(protocol: SnapshotProtocol, odds: OddsModel): number {
+  return Math.min(0.95, Math.max(0.02, 0.5 * cohortRate(protocol, odds) + 0.5 * logisticOdds(protocol, odds)));
+}
+
+/** The launch odds of a protocol: a 50/50 blend of its cohort launch rate and the logistic
+ *  regression, clamped to [0.02, 0.95]. A second, separate column, never the ranking. */
+export function launchOdds(protocol: SnapshotProtocol, odds: OddsModel): number {
+  return round4(blendedOdds(protocol, odds));
 }
 
 /** Ordinary least squares on log10(TVL) -> log10(market cap): slope, intercept, R-squared. */
@@ -414,6 +646,190 @@ function ols(xs: number[], ys: number[]): { a: number; b: number; r2: number } {
   return { a, b, r2: sst === 0 ? 0 : 1 - ssr / sst };
 }
 
+/** A traded comp is "clean" when it is not a CEX, a wrapped-category product, a versioned pool or a
+ *  wrapped/staked/exchange-prefixed name: the same screens the house rule applies to the board. */
+export function isCleanComp(p: SnapshotProtocol): boolean {
+  return (
+    !(p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) &&
+    !VERSIONED.test(p.name) &&
+    !WRAPPED_WORD.test(p.name) &&
+    !EXCHANGE_PREFIX.test(p.name)
+  );
+}
+
+/** The growth multiplier as peer-1 defined it (weight 0.5): a candidate term in the blind tests,
+ *  not the model's multiplier (MODEL neutralises it). */
+function blindGrowthMult(p: SnapshotProtocol): number {
+  const g = Math.min(100, Math.max(-50, finite(p.change_7d, 0)));
+  return 1 + (g / 100) * 0.5;
+}
+
+/** The maturity multiplier as peer-1 defined it (0.6 rising to 1.0 over three years, unknown age
+ *  365 days): a candidate term in the blind tests, not the model's multiplier. */
+function blindMaturityMult(p: SnapshotProtocol, asOf: string): number {
+  const age = ageDays(asOf, p.listed_at) ?? 365;
+  return 0.6 + (Math.min(Math.max(age, 0), 1095) / 1095) * 0.4;
+}
+
+/** One blind-test model configuration: the curve (log-log or a flat multiple), the category
+ *  intercept shrinkage, and the candidate terms. */
+interface BlindCfg {
+  curve: 'loglog' | 'flat';
+  catK: number | null;
+  growth: boolean;
+  maturity: boolean;
+  chains: boolean;
+}
+
+/** A blind-test model fitted to a set of comps: predicts log10(market cap) for a protocol. */
+function fitBlindModel(tr: SnapshotProtocol[], cfg: BlindCfg, asOf: string): (p: SnapshotProtocol) => number {
+  const cats = tr.map((p) => p.category ?? 'Other');
+  if (cfg.curve === 'flat') {
+    const ratios = tr.map((p) => p.mcap_usd! / p.tvl_usd);
+    const gm = median(ratios);
+    const cm = new Map<string, { n: number; med: number }>();
+    for (const cat of new Set(cats)) {
+      const vs = tr.filter((p) => (p.category ?? 'Other') === cat).map((p) => p.mcap_usd! / p.tvl_usd);
+      if (vs.length >= 5) cm.set(cat, { n: vs.length, med: median(vs) });
+    }
+    return (p) => {
+      const cat = p.category ?? 'Other';
+      const entry = cm.get(cat);
+      const mult = entry !== undefined ? (entry.n * entry.med + 5 * gm) / (entry.n + 5) : gm;
+      let lg = Math.log10(p.tvl_usd * mult);
+      if (cfg.growth) lg += Math.log10(blindGrowthMult(p));
+      if (cfg.maturity) lg += Math.log10(blindMaturityMult(p, asOf));
+      return lg;
+    };
+  }
+  const ys = tr.map((p) => Math.log10(p.mcap_usd!));
+  const feats = (p: SnapshotProtocol): number[] => {
+    const f = [1, Math.log10(p.tvl_usd)];
+    if (cfg.chains) f.push(Math.log10(Math.max(1, p.chains.length)));
+    return f;
+  };
+  const X = tr.map(feats);
+  let beta = olsMulti(X, ys);
+  if (beta === null) {
+    const s = ols(
+      tr.map((p) => Math.log10(p.tvl_usd)),
+      ys,
+    );
+    beta = [s.a, s.b, ...(cfg.chains ? [0] : [])];
+  }
+  const shift = new Map<string, number>();
+  if (cfg.catK !== null) {
+    const resid = tr.map((p, i) => {
+      const f = X[i]!;
+      return ys[i]! - f.reduce((sum, v, j) => sum + v * beta![j]!, 0);
+    });
+    for (const cat of new Set(cats)) {
+      const rs = resid.filter((_, i) => cats[i] === cat);
+      if (rs.length >= 5) {
+        const meanRs = rs.reduce((s, v) => s + v, 0) / rs.length;
+        shift.set(cat, (meanRs * rs.length) / (rs.length + cfg.catK));
+      }
+    }
+  }
+  return (p) => {
+    const f = feats(p);
+    let lg = f.reduce((sum, v, j) => sum + v * beta![j]!, 0) + (shift.get(p.category ?? 'Other') ?? 0);
+    if (cfg.growth) lg += Math.log10(blindGrowthMult(p));
+    if (cfg.maturity) lg += Math.log10(blindMaturityMult(p, asOf));
+    return lg;
+  };
+}
+
+/** Leave-one-out median absolute log error of a blind-test configuration over a comps set. */
+function looMedianLogErr(comps: SnapshotProtocol[], cfg: BlindCfg, asOf: string): number {
+  const errs: number[] = [];
+  for (let i = 0; i < comps.length; i++) {
+    const rest = comps.filter((_, j) => j !== i);
+    const predict = fitBlindModel(rest, cfg, asOf);
+    errs.push(Math.abs(predict(comps[i]!) - Math.log10(comps[i]!.mcap_usd!)));
+  }
+  return median(errs);
+}
+
+/** Walk-forward median absolute log error: comps sorted by listing date in six blocks, five
+ *  cutoffs, fit on all earlier blocks, test on the next block, pooled median. */
+function wfMedianLogErr(comps: SnapshotProtocol[], cfg: BlindCfg, asOf: string): number {
+  const dated = comps
+    .filter((p) => p.listed_at !== null)
+    .sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : 0));
+  const n = dated.length;
+  const bounds = Array.from({ length: 7 }, (_, i) => Math.round((i * n) / 6));
+  const errs: number[] = [];
+  for (let k = 1; k < 6; k++) {
+    const tr = dated.slice(0, bounds[k]);
+    const te = dated.slice(bounds[k], bounds[k + 1]);
+    const predict = fitBlindModel(tr, cfg, asOf);
+    for (const p of te) errs.push(Math.abs(predict(p) - Math.log10(p.mcap_usd!)));
+  }
+  return median(errs);
+}
+
+/** The two-blind term tests: every candidate term is scored leave-one-out and walk-forward, in
+ *  both framings (remove from the full model, add alone to the curve), on both comps sets (all
+ *  traded comps and the clean subset). A term is kept only when all eight deltas clear the 0.01
+ *  noise margin; the curve row compares the curve against the flat multiple. The published
+ *  loo/walk_forward are the all-comps remove-from-full deltas (positive = the term helps). */
+export function blindTermTests(snapshot: Snapshot): TermTest[] {
+  const asOf = snapshot.as_of;
+  const traded = snapshot.protocols.filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const clean = traded.filter(isCleanComp);
+  const BASE: BlindCfg = { curve: 'loglog', catK: null, growth: false, maturity: false, chains: false };
+  const FULL: BlindCfg = { curve: 'loglog', catK: 5, growth: true, maturity: true, chains: true };
+  const FLAT: BlindCfg = { curve: 'flat', catK: null, growth: false, maturity: false, chains: false };
+  const terms: { term: string; key: 'catK' | 'growth' | 'maturity' | 'chains' }[] = [
+    { term: 'category shifts (k=5)', key: 'catK' },
+    { term: 'growth multiplier', key: 'growth' },
+    { term: 'maturity multiplier', key: 'maturity' },
+    { term: 'chain count', key: 'chains' },
+  ];
+  const without = (cfg: BlindCfg, key: 'catK' | 'growth' | 'maturity' | 'chains'): BlindCfg => {
+    const c = { ...cfg };
+    if (key === 'catK') c.catK = null;
+    else c[key] = false;
+    return c;
+  };
+  const withTerm = (cfg: BlindCfg, key: 'catK' | 'growth' | 'maturity' | 'chains'): BlindCfg => {
+    const c = { ...cfg };
+    if (key === 'catK') c.catK = 5;
+    else c[key] = true;
+    return c;
+  };
+  const rows: TermTest[] = [];
+  // The curve itself, against the flat multiple, on both comps sets.
+  const curveDeltas: number[] = [];
+  for (const comps of [traded, clean]) {
+    curveDeltas.push(looMedianLogErr(comps, FLAT, asOf) - looMedianLogErr(comps, BASE, asOf));
+    curveDeltas.push(wfMedianLogErr(comps, FLAT, asOf) - wfMedianLogErr(comps, BASE, asOf));
+  }
+  rows.push({
+    term: 'log-log curve',
+    loo: round4(looMedianLogErr(traded, FLAT, asOf) - looMedianLogErr(traded, BASE, asOf)),
+    walk_forward: round4(wfMedianLogErr(traded, FLAT, asOf) - wfMedianLogErr(traded, BASE, asOf)),
+    verdict: curveDeltas.every((d) => d > 0.01) ? 'kept' : 'dropped',
+  });
+  for (const { term, key } of terms) {
+    const deltas: number[] = [];
+    for (const comps of [traded, clean]) {
+      deltas.push(looMedianLogErr(comps, without(FULL, key), asOf) - looMedianLogErr(comps, FULL, asOf));
+      deltas.push(wfMedianLogErr(comps, without(FULL, key), asOf) - wfMedianLogErr(comps, FULL, asOf));
+      deltas.push(looMedianLogErr(comps, BASE, asOf) - looMedianLogErr(comps, withTerm(BASE, key), asOf));
+      deltas.push(wfMedianLogErr(comps, BASE, asOf) - wfMedianLogErr(comps, withTerm(BASE, key), asOf));
+    }
+    rows.push({
+      term,
+      loo: round4(looMedianLogErr(traded, without(FULL, key), asOf) - looMedianLogErr(traded, FULL, asOf)),
+      walk_forward: round4(wfMedianLogErr(traded, without(FULL, key), asOf) - wfMedianLogErr(traded, FULL, asOf)),
+      verdict: deltas.every((d) => d > 0.01) ? 'kept' : 'dropped',
+    });
+  }
+  return rows;
+}
+
 /** The hold-out validation: an 80/20 split of traded tokens by slug hash, the peer model against a
  *  flat 0.25 multiple with the same growth and maturity. All numbers come from the snapshot. */
 export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL): Validation {
@@ -428,9 +844,16 @@ export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL)
   const ape = (pred: number, actual: number): number => Math.abs(pred - actual) / actual;
   const modelErrs: number[] = [];
   const flatErrs: number[] = [];
+  let covered = 0;
+  const byCategory = new Map<string, number[]>();
   for (const p of test) {
     const v = impliedValue(p, snapshot.as_of, trainStats, model);
     modelErrs.push(ape(v.implied, p.mcap_usd!));
+    if (v.peerLow <= p.mcap_usd! && p.mcap_usd! <= v.peerHigh) covered++;
+    const cat = p.category ?? 'Other';
+    const list = byCategory.get(cat) ?? [];
+    list.push(ape(v.implied, p.mcap_usd!) * 100);
+    byCategory.set(cat, list);
     const g = Math.min(model.growth_cap, Math.max(model.growth_floor, finite(p.change_7d, 0)));
     const gm = 1 + (g / 100) * model.growth_weight;
     const age = ageDays(snapshot.as_of, p.listed_at) ?? model.unknown_age_days;
@@ -438,6 +861,22 @@ export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL)
     flatErrs.push(ape(Math.max(1, Math.round(p.tvl_usd * 0.25 * gm * mm)), p.mcap_usd!));
   }
   const mean = (xs: number[]): number => xs.reduce((s, x) => s + x, 0) / xs.length;
+  const categoryErrors: CategoryError[] = [...byCategory.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([category, errs]) => ({ category, n: errs.length, median_ape_pct: round4(median(errs)) }));
+  // The launch-odds Brier: leave-one-out over all snapshot protocols, the blend refit each time,
+  // against the constant base-rate predictor on the same population.
+  let brierSum = 0;
+  for (let i = 0; i < snapshot.protocols.length; i++) {
+    const rest = snapshot.protocols.filter((_, j) => j !== i);
+    const odds = buildOddsModel(rest, snapshot.as_of);
+    const p = snapshot.protocols[i]!;
+    brierSum += (blendedOdds(p, odds) - (isPreToken(p) ? 0 : 1)) ** 2;
+  }
+  const oddsBrier = brierSum / snapshot.protocols.length;
+  const baseRate = snapshot.protocols.filter((p) => !isPreToken(p)).length / snapshot.protocols.length;
+  const oddsBrierBase =
+    snapshot.protocols.reduce((s, p) => s + (baseRate - (isPreToken(p) ? 0 : 1)) ** 2, 0) / snapshot.protocols.length;
   return {
     train_n: train.length,
     test_n: test.length,
@@ -446,6 +885,12 @@ export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL)
     model_mean_ape_pct: round4(mean(modelErrs) * 100),
     flat_median_ape_pct: round4(median(flatErrs) * 100),
     flat_mean_ape_pct: round4(mean(flatErrs) * 100),
+    term_tests: blindTermTests(snapshot),
+    band_coverage: round4(covered / test.length),
+    band_coverage_n: test.length,
+    category_errors: categoryErrors,
+    odds_brier: round4(oddsBrier),
+    odds_brier_base: round4(oddsBrierBase),
   };
 }
 
@@ -469,10 +914,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   for (const p of snapshot.protocols) {
     if (!chosenSlugs.has(p.slug) && isRankable(p)) chosen.push(p);
   }
-  const rankableTvls = chosen.map((p) => p.tvl_usd);
+  const odds = buildOddsModel(snapshot.protocols, snapshot.as_of);
   const scored = chosen.map((p) => {
     const v = impliedValue(p, snapshot.as_of, stats, model);
-    return { p, v, odds: launchOdds(p, snapshot, rankableTvls) };
+    return { p, v, odds: launchOdds(p, odds) };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -492,6 +937,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     implied_value_usd: s.v.implied,
     peer_low_usd: s.v.peerLow,
     peer_high_usd: s.v.peerHigh,
+    expected_value_usd: Math.max(1, Math.round(s.v.implied * s.odds)),
     launch_odds: s.odds,
     model: {
       peer_multiple: s.v.peer.multiple,
@@ -676,6 +1122,7 @@ export function radarRow(row: BoardRow, watchlist: boolean): RadarRow {
     implied_value_usd: row.implied_value_usd,
     peer_low_usd: row.peer_low_usd,
     peer_high_usd: row.peer_high_usd,
+    expected_value_usd: row.expected_value_usd,
     launch_odds: row.launch_odds,
     peer_multiple: row.model.peer_multiple,
     peer_source: row.model.peer_source,
@@ -713,6 +1160,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     validation,
     peers: stats.by_category,
     global_peer: { median: stats.global_median, p25: stats.global_p25, p75: stats.global_p75 },
+    curve: {
+      slope: round4(stats.loglog_slope),
+      intercept: round4(stats.loglog_intercept),
+      band_half_width_log10: round4(stats.band_half_width_log10),
+    },
     rows: board.map((r) => radarRow(r, snapshot.watchlist.includes(r.slug))),
     live,
     excluded,

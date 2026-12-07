@@ -3,19 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar · peer-1 — pre-token protocols ranked by implied value</title>
+<title>Token Radar · peer-2 — pre-token protocols ranked by implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <a class="skip" href="#board">Skip to the board</a>
 <header class="top">
-  <div class="brand"><span class="dot" aria-hidden="true"></span><div><h1>Token Radar <span class="ver">peer-1</span></h1><p class="sub">Pre-token protocols, ranked by what a token would be worth if the record stayed as it is.</p></div></div>
+  <div class="brand"><span class="dot" aria-hidden="true"></span><div><h1>Token Radar <span class="ver">peer-2</span></h1><p class="sub">Pre-token protocols, ranked by what a token would be worth if the record stayed as it is.</p></div></div>
   <dl class="counts" id="counts"></dl>
 </header>
+<section class="kpis" id="kpis" aria-label="Board totals"></section>
 <section class="method" id="method" aria-label="How the ranking works"></section>
+<section class="valid" id="validation" aria-label="Validation"></section>
 <div class="controls" id="controls"></div>
 <main id="board" tabindex="-1"></main>
-<aside class="drawer" id="drawer" aria-label="Protocol detail" hidden></aside>
+<aside class="drawer" id="drawer" role="dialog" aria-label="Protocol detail" hidden></aside>
 <footer class="foot"><p>Snapshot: DefiLlama protocols, fetched 2026-11-14. A protocol “records no token” when the snapshot carries no market cap, CoinGecko id or symbol for it — the record is not proof it has none. Implied values are comparable-based estimates, not price predictions. No network: every byte on this page is in data.js.</p></footer>
 <script src="../data.js"></script>
 <script src="app.js"></script>
